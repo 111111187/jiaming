@@ -188,6 +188,8 @@ button{font-family:inherit}
       <div class="pop-title">更多</div>
       <button class="menu-item" id="btnStore">📍 主坐标设置</button>
       <button class="menu-item" id="btnData">💾 备份 / 导入</button>
+      <button class="menu-item" id="btnSync">☁ 立即同步</button>
+      <div class="menu-item" id="cloudStatus" style="cursor:default">☁ 同步状态：检测中…</div>
     </div>
   </div>
 
@@ -271,6 +273,8 @@ function distM(lng1,lat1,lng2,lat2){
 /* ================= 配置 ================= */
 const AMAP_KEY = 'f3785e2624868bd1fedb5347fa70b784';
 const GD_BOUNDS = L.latLngBounds([19.5, 109.3], [25.7, 117.9]); // 广东省范围（含边距）
+const SUPABASE_URL = 'https://mmexbpjyofubtwkcqwfg.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_-aNjg5w-lTidIS0ARcRRvQ_i1AuXsXx';
 
 /* ================= 数据 ================= */
 const LS_DATA='jm_data';
@@ -278,7 +282,67 @@ let data = loadJSON(LS_DATA, {
   mainStore:{ name:'佳明注塑机（刁郎路店）', lng:114.0290, lat:22.9330 },
   users:[]
 });
-function saveData(){ localStorage.setItem(LS_DATA, JSON.stringify(data)); }
+function saveData(){
+  data.updatedAt = Date.now();
+  localStorage.setItem(LS_DATA, JSON.stringify(data));
+  setCloudStatus('syncing');
+  cloudSave(JSON.parse(JSON.stringify(data)))
+    .then(function(r){ setCloudStatus(r && r.ok ? 'ok' : 'error'); })
+    .catch(function(){ setCloudStatus('offline'); });
+}
+/* ---------- 云同步 ---------- */
+function cloudFetch(path, opts){
+  opts = opts || {};
+  opts.headers = Object.assign({}, opts.headers || {}, {
+    'apikey': SUPABASE_KEY,
+    'Authorization': 'Bearer ' + SUPABASE_KEY
+  });
+  return fetch(SUPABASE_URL + path, opts);
+}
+function cloudSave(payload){
+  return cloudFetch('/rest/v1/app_data?id=eq.1', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', 'Prefer': 'return=minimal' },
+    body: JSON.stringify({ data: payload })
+  });
+}
+function cloudLoad(cb){
+  cloudFetch('/rest/v1/app_data?id=eq.1&select=data')
+    .then(function(r){ if(!r.ok) throw new Error('http '+r.status); return r.json(); })
+    .then(function(rows){ cb((rows && rows.length && rows[0].data) ? rows[0].data : null); })
+    .catch(function(){ cb(null); });
+}
+function applyRemote(remote){
+  const remoteHas = !!(remote && Array.isArray(remote.users) && remote.users.length);
+  const localHas = !!(data.users && data.users.length);
+  if(!remote){ setCloudStatus('offline'); return; }
+  if(remoteHas && !localHas){
+    data = remote; ensureIds();
+    localStorage.setItem(LS_DATA, JSON.stringify(data));
+    renderAll(); if(map) initialFit(); setCloudStatus('ok');
+  } else if(localHas && !remoteHas){
+    saveData();
+  } else {
+    const rt = (remote && typeof remote.updatedAt==='number') ? remote.updatedAt : 0;
+    const lt = (typeof data.updatedAt==='number') ? data.updatedAt : 0;
+    if(rt > lt){ data = remote; ensureIds(); localStorage.setItem(LS_DATA, JSON.stringify(data)); renderAll(); if(map) initialFit(); setCloudStatus('ok'); }
+    else { saveData(); }
+  }
+}
+function syncFromCloud(){ setCloudStatus('checking'); cloudLoad(applyRemote); }
+function setCloudStatus(s){
+  const el = document.getElementById('cloudStatus');
+  if(!el) return;
+  const m = {
+    checking:{t:'☁ 同步状态：检测中…', c:'#64748b'},
+    ok:{t:'☁ 云同步：已开启，数据互通', c:'#16a34a'},
+    syncing:{t:'☁ 云同步：上传中…', c:'#2563eb'},
+    offline:{t:'☁ 云同步：离线，数据存在本机', c:'#dc2626'},
+    error:{t:'☁ 云同步：失败，数据存在本机', c:'#dc2626'}
+  };
+  const v = m[s] || m.checking;
+  el.textContent = v.t; el.style.color = v.c;
+}
 function ensureIds(){
   data.users.forEach(function(u){ if(!u.id) u.id=genId(); if(!u.friends) u.friends=[]; if(!u.machines) u.machines=[]; });
 }
@@ -742,6 +806,7 @@ function wireEvents(){
   document.getElementById('btnMore').onclick=function(){ togglePanel('morePanel'); };
   document.getElementById('btnStore').onclick=function(){ closePanels(); renderStoreModal(); };
   document.getElementById('btnData').onclick=function(){ closePanels(); showModal('dataModal'); };
+  document.getElementById('btnSync').onclick=syncFromCloud;
   document.getElementById('importFile').onchange=function(e){ if(e.target.files[0]) importData(e.target.files[0]); };
   document.getElementById('btnToggleSide').onclick=closeSidebar;
   document.getElementById('btnFitGD').onclick=function(){ closePanels(); fitProvince(); };
@@ -801,6 +866,7 @@ window.addEventListener('DOMContentLoaded', function(){
   renderList();
   initMap();
   if(window.innerWidth >= 768){ openSidebar(); }
+  syncFromCloud();
 });
 </script>
 </body>
